@@ -91,7 +91,7 @@ fn run_lsp() -> io::Result<()> {
                                 "codeActionProvider":true,
                                 "executeCommandProvider":{"commands":COMMANDS}
                             },
-                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.2"}
+                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.3"}
                         }}),
                     )?;
                 }
@@ -779,4 +779,3 @@ fn html_escape(input: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-

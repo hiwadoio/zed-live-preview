@@ -1,6 +1,6 @@
 id = "live-preview-lsp"
 name = "Live Preview"
-version = "0.1.2"
+version = "0.1.3"
 schema_version = 1
 authors = ["hiwadoio"]
 description = "Start and stop a local static preview server with live reload from HTML code actions."
