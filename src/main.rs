@@ -16,6 +16,7 @@ const DEFAULT_PORT: u16 = 5500;
 const COMMANDS: &[&str] = &[
     "live-preview.start",
     "live-preview.stop",
+    "live-preview.restart",
     "live-preview.toggle",
     "live-preview.open",
     "live-preview.status",
@@ -56,10 +57,7 @@ fn run_lsp() -> io::Result<()> {
     let mut output = stdout.lock();
     let mut root: Option<PathBuf> = None;
     let mut servers: HashMap<PathBuf, ServerHandle> = HashMap::new();
-    loop {
-        let Some(message) = read_lsp_message(&mut input)? else {
-            break;
-        };
+    while let Some(message) = read_lsp_message(&mut input)? {
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -214,20 +212,21 @@ fn write_lsp_message(writer: &mut impl Write, message: &Value) -> io::Result<()>
 
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let raw = uri.strip_prefix("file://")?;
-    let mut decoded = String::new();
+    let mut decoded = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
-                decoded.push(hex as char);
+                decoded.push(hex);
                 i += 3;
                 continue;
             }
         }
-        decoded.push(bytes[i] as char);
+        decoded.push(bytes[i]);
         i += 1;
     }
+    let decoded = String::from_utf8_lossy(&decoded).into_owned();
     #[cfg(windows)]
     {
         let decoded = decoded.trim_start_matches('/').replace('/', "\\");
@@ -235,7 +234,7 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        Some(PathBuf::from(format!("/{decoded}")))
+        Some(PathBuf::from(decoded))
     }
 }
 
@@ -243,23 +242,28 @@ fn code_actions(root: &Path) -> Value {
     let running = current_port(root).is_some();
     let mut actions = vec![command_action(
         if running {
-            "Stop Live Preview"
+            "Open Live Preview in Browser"
         } else {
             "Start Live Preview"
         },
         if running {
-            "live-preview.stop"
+            "live-preview.open"
         } else {
             "live-preview.start"
         },
         root,
     )];
+    actions.push(command_action(
+        "Restart Live Preview",
+        "live-preview.restart",
+        root,
+    ));
+    actions.push(command_action(
+        "Stop Live Preview",
+        "live-preview.stop",
+        root,
+    ));
     if running {
-        actions.push(command_action(
-            "Open Live Preview in Browser",
-            "live-preview.open",
-            root,
-        ));
         actions.push(command_action(
             "Show Live Preview Status",
             "live-preview.status",
@@ -278,17 +282,22 @@ fn command_action(title: &str, command: &str, root: &Path) -> Value {
 }
 
 fn path_to_uri(path: &Path) -> String {
-    let value = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .replace(' ', "%20");
+    let value = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
     #[cfg(windows)]
     {
-        format!("file:///{}", value.trim_start_matches('/'))
+        format!("file:///{}", encoded.trim_start_matches('/'))
     }
     #[cfg(not(windows))]
     {
-        format!("file://{value}")
+        format!("file://{encoded}")
     }
 }
 
@@ -302,6 +311,10 @@ fn execute(command: &str, root: &Path, servers: &mut HashMap<PathBuf, ServerHand
             } else {
                 start_server(root, servers)
             }
+        }
+        "live-preview.restart" => {
+            let _ = stop_server(root, servers);
+            start_server(root, servers)
         }
         "live-preview.open" => match current_port(root) {
             Some(port) => {
@@ -320,7 +333,12 @@ fn execute(command: &str, root: &Path, servers: &mut HashMap<PathBuf, ServerHand
 
 fn state_path(root: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
-    root.to_string_lossy().to_lowercase().hash(&mut hasher);
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical_root.to_string_lossy();
+    #[cfg(windows)]
+    root.to_lowercase().hash(&mut hasher);
+    #[cfg(not(windows))]
+    root.hash(&mut hasher);
     std::env::temp_dir()
         .join("live-preview")
         .join(format!("{:016x}.json", hasher.finish()))
@@ -761,3 +779,4 @@ fn html_escape(input: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+
