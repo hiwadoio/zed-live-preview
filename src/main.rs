@@ -86,7 +86,7 @@ fn run_lsp() -> io::Result<()> {
                                 "codeActionProvider":true,
                                 "executeCommandProvider":{"commands":COMMANDS}
                             },
-                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.0"}
+                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.1"}
                         }}),
                     )?;
                 }
