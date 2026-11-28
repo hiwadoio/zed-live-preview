@@ -1,0 +1,15 @@
+id = "live-preview-lsp"
+name = "Live Preview"
+version = "0.1.0"
+schema_version = 1
+authors = ["hiwadoio"]
+description = "Start and stop a local static preview server with live reload from HTML code actions."
+repository = "https://github.com/hiwadoio/zed-live-preview"
+
+[language_servers.live-preview]
+name = "Live Preview"
+language = "HTML"
+languages = ["HTML"]
+
+[language_servers.live-preview.language_ids]
+"HTML" = "html"
