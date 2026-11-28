@@ -1,0 +1,9 @@
+[
+  {
+    "context": "Editor && extension == html",
+    "bindings": {
+      "ctrl-alt-o": "editor::ToggleCodeActions",
+      "cmd-alt-o": "editor::ToggleCodeActions"
+    }
+  }
+]
