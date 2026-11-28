@@ -2,10 +2,11 @@ use serde_json::{json, Value};
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -19,6 +20,11 @@ const COMMANDS: &[&str] = &[
     "live-preview.open",
     "live-preview.status",
 ];
+
+struct ServerHandle {
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<io::Result<()>>>,
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -49,6 +55,7 @@ fn run_lsp() -> io::Result<()> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     let mut root: Option<PathBuf> = None;
+    let mut servers: HashMap<PathBuf, ServerHandle> = HashMap::new();
     loop {
         let Some(message) = read_lsp_message(&mut input)? else {
             break;
@@ -86,7 +93,7 @@ fn run_lsp() -> io::Result<()> {
                                 "codeActionProvider":true,
                                 "executeCommandProvider":{"commands":COMMANDS}
                             },
-                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.1"}
+                            "serverInfo":{"name":"live-preview-lsp","version":"0.1.2"}
                         }}),
                     )?;
                 }
@@ -125,8 +132,20 @@ fn run_lsp() -> io::Result<()> {
                         .and_then(uri_to_path)
                         .or_else(|| root.clone());
                     let result = project
-                        .map(|path| execute(command, &path))
+                        .map(|path| execute(command, &path, &mut servers))
                         .unwrap_or_else(|| "No project root was provided".into());
+                    let message_type = if result.starts_with("Could not")
+                        || result.starts_with("No project")
+                        || result.starts_with("Unknown command")
+                    {
+                        1
+                    } else {
+                        3
+                    };
+                    write_lsp_message(
+                        &mut output,
+                        &json!({"jsonrpc":"2.0","method":"window/showMessage","params":{"type":message_type,"message":result.clone()}}),
+                    )?;
                     write_lsp_message(
                         &mut output,
                         &json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -151,6 +170,13 @@ fn run_lsp() -> io::Result<()> {
                 }
             }
         }
+    }
+    for (root, server) in servers.drain() {
+        server.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = server.worker {
+            let _ = worker.join();
+        }
+        let _ = fs::remove_file(state_path(&root));
     }
     Ok(())
 }
@@ -266,15 +292,15 @@ fn path_to_uri(path: &Path) -> String {
     }
 }
 
-fn execute(command: &str, root: &Path) -> String {
+fn execute(command: &str, root: &Path, servers: &mut HashMap<PathBuf, ServerHandle>) -> String {
     match command {
-        "live-preview.start" => start_server(root),
-        "live-preview.stop" => stop_server(root),
+        "live-preview.start" => start_server(root, servers),
+        "live-preview.stop" => stop_server(root, servers),
         "live-preview.toggle" => {
             if current_port(root).is_some() {
-                stop_server(root)
+                stop_server(root, servers)
             } else {
-                start_server(root)
+                start_server(root, servers)
             }
         }
         "live-preview.open" => match current_port(root) {
@@ -282,7 +308,7 @@ fn execute(command: &str, root: &Path) -> String {
                 open_browser(port);
                 format!("Opened http://{HOST}:{port}/")
             }
-            None => start_server(root),
+            None => start_server(root, servers),
         },
         "live-preview.status" => match current_port(root) {
             Some(port) => format!("Live Preview is running at http://{HOST}:{port}/"),
@@ -306,44 +332,68 @@ fn current_port(root: &Path) -> Option<u16> {
     TcpStream::connect((HOST, port)).ok().map(|_| port)
 }
 
-fn start_server(root: &Path) -> String {
+fn start_server(root: &Path, servers: &mut HashMap<PathBuf, ServerHandle>) -> String {
     if let Some(port) = current_port(root) {
         open_browser(port);
         return format!("Live Preview is already running at http://{HOST}:{port}/");
     }
-    let _ = fs::create_dir_all(state_path(root).parent().unwrap());
-    let executable = match std::env::current_exe() {
+    let root = match fs::canonicalize(root) {
         Ok(path) => path,
-        Err(error) => return error.to_string(),
+        Err(error) => return format!("Could not find project directory: {error}"),
     };
-    let mut child = match Command::new(executable)
-        .arg("--serve")
-        .arg(root)
-        .arg(DEFAULT_PORT.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => return format!("Could not start Live Preview: {error}"),
-    };
-    for _ in 0..50 {
-        thread::sleep(Duration::from_millis(100));
-        if let Some(port) = current_port(root) {
-            let _ = child.try_wait();
-            open_browser(port);
-            return format!("Live Preview started at http://{HOST}:{port}/");
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return format!("Live Preview exited during startup ({status}). Check that port {DEFAULT_PORT} is free.");
+    if let Some(mut server) = servers.remove(&root) {
+        server.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = server.worker.take() {
+            let _ = worker.join();
         }
     }
-    "Live Preview did not start within five seconds".into()
+    let (listener, port) = match bind_listener(DEFAULT_PORT) {
+        Ok(result) => result,
+        Err(error) => return format!("Could not start Live Preview: {error}"),
+    };
+    let state_file = state_path(&root);
+    if let Some(parent) = state_file.parent() {
+        if let Err(error) = fs::create_dir_all(parent) {
+            return format!("Could not create Live Preview state directory: {error}");
+        }
+    }
+    if let Err(error) = fs::write(
+        &state_file,
+        serde_json::to_vec(&json!({"pid":std::process::id(),"port":port})).unwrap(),
+    ) {
+        return format!("Could not write Live Preview state: {error}");
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let worker_root = root.clone();
+    let worker = thread::spawn(move || run_server(listener, worker_root, worker_stop));
+    servers.insert(
+        root,
+        ServerHandle {
+            stop,
+            worker: Some(worker),
+        },
+    );
+    open_browser(port);
+    format!("Live Preview started at http://{HOST}:{port}/")
 }
 
-fn stop_server(root: &Path) -> String {
-    let state_file = state_path(root);
+fn stop_server(root: &Path, servers: &mut HashMap<PathBuf, ServerHandle>) -> String {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let state_file = state_path(&root);
+    if let Some(server) = servers.remove(&root) {
+        server.stop.store(true, Ordering::SeqCst);
+        let stopped = server
+            .worker
+            .map(|worker| worker.join().is_ok())
+            .unwrap_or(true);
+        let _ = fs::remove_file(state_file);
+        return if stopped {
+            "Live Preview stopped".into()
+        } else {
+            "Live Preview server stopped after an internal error".into()
+        };
+    }
     let state: Value = match fs::read(&state_file)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -352,6 +402,10 @@ fn stop_server(root: &Path) -> String {
         None => return "Live Preview is already stopped".into(),
     };
     let pid = state.get("pid").and_then(Value::as_u64).unwrap_or(0);
+    if pid == u64::from(std::process::id()) {
+        let _ = fs::remove_file(state_file);
+        return "Live Preview is stopped".into();
+    }
     #[cfg(windows)]
     let result = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -368,6 +422,9 @@ fn stop_server(root: &Path) -> String {
 }
 
 fn open_browser(port: u16) {
+    if std::env::var_os("LIVE_PREVIEW_NO_BROWSER").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return;
+    }
     let url = format!("http://{HOST}:{port}/");
     #[cfg(windows)]
     let mut command = {
@@ -396,26 +453,47 @@ fn open_browser(port: u16) {
 
 fn serve(root: &Path, requested_port: u16) -> io::Result<()> {
     let root = fs::canonicalize(root)?;
-    let (listener, port) = (requested_port..=requested_port.saturating_add(10))
-        .find_map(|port| {
-            TcpListener::bind((HOST, port))
-                .ok()
-                .map(|listener| (listener, port))
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "ports 5500-5510 are busy"))?;
-    listener.set_nonblocking(true)?;
+    let (listener, port) = bind_listener(requested_port)?;
     let state = state_path(&root);
+    if let Some(parent) = state.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(
         &state,
         serde_json::to_vec(&json!({"pid":std::process::id(),"port":port})).unwrap(),
     )?;
+    let result = run_server(listener, root, Arc::new(AtomicBool::new(false)));
+    let _ = fs::remove_file(state);
+    result
+}
+
+fn bind_listener(requested_port: u16) -> io::Result<(TcpListener, u16)> {
+    let preferred = (requested_port..=requested_port.saturating_add(10)).find_map(|port| {
+        TcpListener::bind((HOST, port))
+            .ok()
+            .map(|listener| (listener, port))
+    });
+    let (listener, port) = match preferred {
+        Some(bound) => bound,
+        None => {
+            let listener = TcpListener::bind((HOST, 0))?;
+            let port = listener.local_addr()?.port();
+            (listener, port)
+        }
+    };
+    listener.set_nonblocking(true)?;
+    Ok((listener, port))
+}
+
+fn run_server(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>) -> io::Result<()> {
     let clients: Arc<Mutex<Vec<mpsc::Sender<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let watch_clients = Arc::clone(&clients);
     let watch_root = root.clone();
-    thread::spawn(move || watch_files(watch_root, watch_clients));
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
+    let watch_stop = Arc::clone(&stop);
+    let watcher = thread::spawn(move || watch_files(watch_root, watch_clients, watch_stop));
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _address)) => {
                 let root = root.clone();
                 let clients = Arc::clone(&clients);
                 thread::spawn(move || {
@@ -428,12 +506,13 @@ fn serve(root: &Path, requested_port: u16) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    let _ = watcher.join();
     Ok(())
 }
 
-fn watch_files(root: PathBuf, clients: Arc<Mutex<Vec<mpsc::Sender<()>>>>) {
+fn watch_files(root: PathBuf, clients: Arc<Mutex<Vec<mpsc::Sender<()>>>>, stop: Arc<AtomicBool>) {
     let mut previous = snapshot(&root);
-    loop {
+    while !stop.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(700));
         let current = snapshot(&root);
         if current != previous {

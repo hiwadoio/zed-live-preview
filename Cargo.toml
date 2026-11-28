@@ -1,15 +1,19 @@
 [package]
 name = "live-preview"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 
 [lib]
-name = "live_preview_extension"
+name = "live_preview"
 crate-type = ["cdylib"]
 
 [[bin]]
 name = "live-preview-lsp"
 path = "src/main.rs"
+required-features = ["native-server"]
+
+[features]
+native-server = []
 
 [dependencies]
 serde_json = "1"

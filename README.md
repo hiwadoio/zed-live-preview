@@ -10,12 +10,12 @@ Open an HTML file and invoke **Editor: Toggle Code Actions**. Choose **Start Liv
 
 Use **Ctrl+Alt+O** on Windows/Linux or **Cmd+Option+O** on macOS. Merge [`keymap-snippet.json`](keymap-snippet.json) into your Zed keymap file (`zed: open keymap file`). The shortcut opens Code Actions only in HTML editors; choose **Start Live Preview** or **Stop Live Preview** from the list. Zed extensions cannot register user keybindings automatically, so this is a one-time keymap change.
 
-The server starts on port 5500 and checks through port 5510 if that port is already occupied. It serves files from the Zed worktree root and shows a file listing if the root has no `index.html`.
+The server prefers port 5500 and checks through port 5510 if that port is already occupied. If all of those ports are busy, it asks the operating system for an available port. Zed shows the address and any startup errors in a notification. The server serves files from the Zed worktree root and shows a file listing if the root has no `index.html`.
 
 ## Install for development
 
 1. Install Rust using rustup.
-2. Build and publish a GitHub release tagged `v0.1.1`. The release workflow builds the Windows x64, Linux x64, and macOS ARM64 server binaries.
+2. Build and publish a GitHub release tagged `v0.1.2`. The release workflow builds the Windows x64, Linux x64, and macOS ARM64 server binaries.
 3. In Zed, open the Extensions view, choose **Install Dev Extension**, and select this directory.
 4. Open an HTML file, invoke **Editor: Toggle Code Actions**, and select **Start Live Preview** (or add the recommended shortcut above).
 

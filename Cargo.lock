@@ -340,6 +340,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "live-preview"
+version = "0.1.2"
+dependencies = [
+ "serde_json",
+ "zed_extension_api",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -758,14 +766,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
-]
-
-[[package]]
-name = "live-preview"
-version = "0.1.1"
-dependencies = [
- "serde_json",
- "zed_extension_api",
 ]
 
 [[package]]

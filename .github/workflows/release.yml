@@ -30,7 +30,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Build native server
-        run: cargo build --locked --release --bin live-preview-lsp --target ${{ matrix.target }}
+        run: cargo build --locked --release --features native-server --bin live-preview-lsp --target ${{ matrix.target }}
       - name: Stage release binary
         shell: bash
         run: |
