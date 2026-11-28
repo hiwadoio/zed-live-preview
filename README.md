@@ -15,7 +15,7 @@ The server starts on port 5500 and checks through port 5510 if that port is alre
 ## Install for development
 
 1. Install Rust using rustup.
-2. Build and publish a GitHub release tagged `v0.1.0`. The release workflow builds the Windows x64, Linux x64, and macOS ARM64 server binaries.
+2. Build and publish a GitHub release tagged `v0.1.1`. The release workflow builds the Windows x64, Linux x64, and macOS ARM64 server binaries.
 3. In Zed, open the Extensions view, choose **Install Dev Extension**, and select this directory.
 4. Open an HTML file, invoke **Editor: Toggle Code Actions**, and select **Start Live Preview** (or add the recommended shortcut above).
 
